@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# NetScope launcher: shows the banner, starts the dashboard and opens it in a browser.
+set -uo pipefail
+
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+PORT="${NETSCOPE_PORT:-8080}"
+HOST="127.0.0.1"
+OPEN_BROWSER=1
+PORT_GIVEN=0
+APP_ARGS=()
+
+usage() {
+  cat <<'EOF'
+Usage: ./run [options]
+
+Starts the NetScope inventory dashboard and opens it in your browser.
+
+Options:
+  --port PORT       Port to listen on (default: 8080, or $NETSCOPE_PORT)
+  --host HOST       Address to bind (default: 127.0.0.1)
+  --no-browser      Do not open a browser window
+  -h, --help        Show this help
+
+Only scan networks you own or are authorized to administer.
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-browser) OPEN_BROWSER=0 ;;
+    --port)
+      PORT="${2:?--port needs a value}"
+      PORT_GIVEN=1
+      shift
+      ;;
+    --port=*)
+      PORT="${1#*=}"
+      PORT_GIVEN=1
+      ;;
+    --host)
+      HOST="${2:?--host needs a value}"
+      shift
+      ;;
+    --host=*)
+      HOST="${1#*=}"
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      APP_ARGS+=("$1")
+      ;;
+  esac
+  shift
+done
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  C=$'\033[36m'
+  D=$'\033[2m'
+  B=$'\033[1m'
+  R=$'\033[0m'
+else
+  C=""
+  D=""
+  B=""
+  R=""
+fi
+
+banner() {
+  printf '%s' "$C"
+  cat <<'EOF'
+ ███╗   ██╗███████╗████████╗███████╗ ██████╗ ██████╗ ██████╗ ███████╗
+ ████╗  ██║██╔════╝╚══██╔══╝██╔════╝██╔════╝██╔═══██╗██╔══██╗██╔════╝
+ ██╔██╗ ██║█████╗     ██║   ███████╗██║     ██║   ██║██████╔╝█████╗
+ ██║╚██╗██║██╔══╝     ██║   ╚════██║██║     ██║   ██║██╔═══╝ ██╔══╝
+ ██║ ╚████║███████╗   ██║   ███████║╚██████╗╚██████╔╝██║     ███████╗
+ ╚═╝  ╚═══╝╚══════╝   ╚═╝   ╚══════╝ ╚═════╝ ╚═════╝ ╚═╝     ╚══════╝
+EOF
+  printf '%s' "$R"
+  printf '%s  local network inventory dashboard%s\n' "$D" "$R"
+  printf '%s  ------------------------------------------------------------%s\n\n' "$D" "$R"
+}
+
+fail() {
+  printf '%s\n' "error: $*" >&2
+  exit 1
+}
+
+banner
+
+command -v python3 >/dev/null 2>&1 || fail "python3 is required but was not found in PATH."
+
+python3 - <<'PY' || fail "python3 3.10 or newer is required."
+import sys
+raise SystemExit(0 if sys.version_info >= (3, 10) else 1)
+PY
+
+command -v nmap >/dev/null 2>&1 && HAVE_NMAP=1 || HAVE_NMAP=0
+if [ "$HAVE_NMAP" -eq 0 ]; then
+  printf '%s  nmap was not found. Install it first, for example:%s\n' "$D" "$R"
+  printf '%s    Debian/Ubuntu: sudo apt install nmap%s\n' "$D" "$R"
+  printf '%s    Fedora:        sudo dnf install nmap%s\n' "$D" "$R"
+  printf '%s    Arch:          sudo pacman -S nmap%s\n\n' "$D" "$R"
+  fail "nmap is required for host discovery."
+fi
+
+if [ "$PORT_GIVEN" -eq 0 ]; then
+  PORT=$(python3 - "$PORT" <<'PY'
+import socket, sys
+start = int(sys.argv[1])
+chosen = None
+for port in range(start, start + 50):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+        chosen = port
+        break
+print(chosen if chosen is not None else "")
+PY
+)
+  [ -n "$PORT" ] || fail "no free port found between ${NETSCOPE_PORT:-8080} and $(( ${NETSCOPE_PORT:-8080} + 49 )); pass --port."
+fi
+
+URL="http://${HOST/0.0.0.0/127.0.0.1}:${PORT}/"
+LOG=$(mktemp -t netscope.XXXXXX.log)
+
+cleanup() {
+  if [ -n "${SERVER_PID:-}" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill "$SERVER_PID" 2>/dev/null
+    wait "$SERVER_PID" 2>/dev/null
+  fi
+  rm -f "$LOG"
+}
+trap cleanup EXIT
+
+python3 "$DIR/app.py" --host "$HOST" --port "$PORT" "${APP_ARGS[@]}" > >(tee "$LOG") 2>&1 &
+SERVER_PID=$!
+
+for _ in $(seq 1 150); do
+  kill -0 "$SERVER_PID" 2>/dev/null || break
+  if python3 - "$HOST" "$PORT" <<'PY' 2>/dev/null
+import socket, sys
+host, port = sys.argv[1], int(sys.argv[2])
+target = "127.0.0.1" if host in {"0.0.0.0", ""} else host
+try:
+    socket.create_connection((target, port), timeout=0.3).close()
+except OSError:
+    raise SystemExit(1)
+PY
+  then
+    break
+  fi
+  sleep 0.1
+done
+
+if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+  printf '%s\n' "error: NetScope stopped before it finished starting." >&2
+  sed 's/^/  /' "$LOG" >&2 2>/dev/null
+  exit 1
+fi
+
+printf '  %sDashboard%s  %s%s%s\n' "$B" "$R" "$B$C" "$URL" "$R"
+printf '  %sBrowser%s    %s\n' "$B" "$R" "$([ "$OPEN_BROWSER" -eq 1 ] && echo "opening..." || echo "not opened (--no-browser)")"
+printf '  %sStop%s       Ctrl+C\n\n' "$B" "$R"
+
+if [ "$OPEN_BROWSER" -eq 1 ]; then
+  if command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$URL" >/dev/null 2>&1 &
+  elif command -v open >/dev/null 2>&1; then
+    open "$URL" >/dev/null 2>&1 &
+  elif command -v wslview >/dev/null 2>&1; then
+    wslview "$URL" >/dev/null 2>&1 &
+  else
+    printf '%s  Could not find a browser opener. Open this URL manually: %s%s\n\n' "$D" "$URL" "$R"
+  fi
+fi
+
+wait "$SERVER_PID"
+STATUS=$?
+rm -f "$LOG"
+trap - EXIT
+exit "$STATUS"

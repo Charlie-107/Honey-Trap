@@ -9,6 +9,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -85,6 +86,18 @@ def initialize_database() -> None:
                 data_json TEXT NOT NULL,
                 last_seen TEXT NOT NULL,
                 PRIMARY KEY (agent_id, device_id)
+            );
+            CREATE TABLE IF NOT EXISTS manual_devices (
+                workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                device_id TEXT NOT NULL,
+                data_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (workspace_id, device_id)
+            );
+            CREATE TABLE IF NOT EXISTS shares (
+                workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+                token_hash TEXT UNIQUE NOT NULL,
+                created_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -184,6 +197,8 @@ class ControllerHandler(BaseHTTPRequestHandler):
             self.get_workspace()
         elif path == "/api/global/agent/tasks":
             self.get_agent_task()
+        elif path.startswith("/api/global/shared/"):
+            self.get_shared_workspace(path.removeprefix("/api/global/shared/"))
         else:
             self.serve_static(path)
 
@@ -193,6 +208,9 @@ class ControllerHandler(BaseHTTPRequestHandler):
             "/api/global/workspaces": self.create_workspace,
             "/api/global/pair-code": self.create_pair_code,
             "/api/global/scans": self.create_scan,
+            "/api/global/share": self.create_share,
+            "/api/global/share/revoke": self.revoke_share,
+            "/api/global/manual-devices": self.create_manual_device,
             "/api/global/agent/pair": self.pair_agent,
             "/api/global/agent/heartbeat": self.agent_heartbeat,
             "/api/global/agent/results": self.agent_results,
@@ -329,6 +347,68 @@ class ControllerHandler(BaseHTTPRequestHandler):
             add_event(connection, workspace["id"], "scan", "Scan queued", f"{agent['name']} will scan {normalized}.")
         self.send_json({"taskId": cursor.lastrowid}, HTTPStatus.ACCEPTED)
 
+    def create_share(self) -> None:
+        token = secrets.token_urlsafe(32)
+        with db() as connection:
+            workspace = self.workspace(connection)
+            if workspace is None:
+                self.send_json({"error": "Unauthorized."}, HTTPStatus.UNAUTHORIZED)
+                return
+            connection.execute(
+                "INSERT INTO shares(workspace_id, token_hash, created_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(workspace_id) DO UPDATE SET token_hash = excluded.token_hash, created_at = excluded.created_at",
+                (workspace["id"], token_hash(token), now_iso()),
+            )
+        self.send_json({"shareToken": token})
+
+    def revoke_share(self) -> None:
+        with db() as connection:
+            workspace = self.workspace(connection)
+            if workspace is None:
+                self.send_json({"error": "Unauthorized."}, HTTPStatus.UNAUTHORIZED)
+                return
+            connection.execute("DELETE FROM shares WHERE workspace_id = ?", (workspace["id"],))
+        self.send_json({"ok": True})
+
+    def create_manual_device(self) -> None:
+        payload = self.read_json(16_000)
+        name = str(payload.get("name", "")).strip()
+        if not name or len(name) > 100:
+            raise ValueError("Device name is required and must be at most 100 characters.")
+        try:
+            address = ipaddress.ip_address(str(payload.get("ip", "")).strip())
+        except ValueError as exc:
+            raise ValueError("Enter a valid IP address.") from exc
+        mac = str(payload.get("mac", "")).strip()
+        if mac and not re.fullmatch(r"(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}", mac):
+            raise ValueError("Enter a valid MAC address or leave it blank.")
+        vendor = str(payload.get("vendor", "")).strip()[:100]
+        type_label = str(payload.get("typeLabel", "")).strip()[:80] or "Unknown"
+        device = {
+            "id": f"manual-{address}",
+            "name": name,
+            "hostname": "",
+            "ip": str(address),
+            "mac": mac,
+            "vendor": vendor or "Unknown vendor",
+            "typeLabel": type_label,
+            "group": "Other",
+            "services": [],
+            "source": "manual",
+        }
+        with db() as connection:
+            workspace = self.workspace(connection)
+            if workspace is None:
+                self.send_json({"error": "Unauthorized."}, HTTPStatus.UNAUTHORIZED)
+                return
+            connection.execute(
+                "INSERT INTO manual_devices(workspace_id, device_id, data_json, created_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(workspace_id, device_id) DO UPDATE SET data_json = excluded.data_json, created_at = excluded.created_at",
+                (workspace["id"], str(address), json.dumps(device), now_iso()),
+            )
+            add_event(connection, workspace["id"], "device", "Manual device added", f"{name} ({address}) added to inventory.")
+        self.send_json({"device": device}, HTTPStatus.CREATED)
+
     def agent_results(self) -> None:
         payload = self.read_json()
         task_id = int(payload.get("taskId", 0))
@@ -396,23 +476,82 @@ class ControllerHandler(BaseHTTPRequestHandler):
                 )
                 if row["agent_id"] in agent_ids
             ]
+            devices.extend(
+                {**json.loads(row["data_json"]), "agentId": None}
+                for row in connection.execute(
+                    "SELECT data_json FROM manual_devices WHERE workspace_id = ? ORDER BY created_at DESC",
+                    (workspace["id"],),
+                )
+            )
             events = [dict(row) for row in connection.execute(
                 "SELECT kind, title, detail, created_at AS timestamp FROM events WHERE workspace_id = ? ORDER BY id DESC LIMIT 50",
                 (workspace["id"],),
             )]
             tasks = [dict(row) for row in connection.execute(
-                "SELECT t.id, t.agent_id AS agentId, t.network, t.status, t.created_at AS createdAt FROM tasks t JOIN agents a ON a.id = t.agent_id WHERE a.workspace_id = ? ORDER BY t.id DESC LIMIT 20",
+                "SELECT t.id, t.agent_id AS agentId, t.network, t.status, t.created_at AS createdAt, t.completed_at AS completedAt FROM tasks t JOIN agents a ON a.id = t.agent_id WHERE a.workspace_id = ? ORDER BY t.id DESC LIMIT 20",
                 (workspace["id"],),
             )]
             pair = connection.execute(
                 "SELECT code FROM pair_codes WHERE workspace_id = ? AND expires_at >= ? ORDER BY expires_at DESC LIMIT 1",
                 (workspace["id"], int(time.time())),
             ).fetchone()
-        self.send_json({"agents": agents, "devices": devices, "events": events, "tasks": tasks, "pairCode": pair["code"] if pair else None})
+            share = connection.execute("SELECT 1 FROM shares WHERE workspace_id = ?", (workspace["id"],)).fetchone()
+        self.send_json({"agents": agents, "devices": devices, "events": events, "tasks": tasks, "pairCode": pair["code"] if pair else None, "shareActive": share is not None})
+
+    def get_shared_workspace(self, token: str) -> None:
+        if len(token) < 32 or len(token) > 100:
+            self.send_json({"error": "Shared inventory not found."}, HTTPStatus.NOT_FOUND)
+            return
+        with db() as connection:
+            share = connection.execute(
+                "SELECT workspace_id FROM shares WHERE token_hash = ?", (token_hash(token),)
+            ).fetchone()
+            if share is None:
+                self.send_json({"error": "Shared inventory not found."}, HTTPStatus.NOT_FOUND)
+                return
+            workspace_id = share["workspace_id"]
+            agents = [
+                {"id": row["id"], "name": row["name"]}
+                for row in connection.execute(
+                    "SELECT id, name FROM agents WHERE workspace_id = ? ORDER BY created_at", (workspace_id,)
+                )
+            ]
+            devices = [
+                {**json.loads(row["data_json"]), "agentId": row["agent_id"]}
+                for row in connection.execute(
+                    "SELECT d.data_json, d.agent_id FROM devices d "
+                    "JOIN agents a ON a.id = d.agent_id WHERE a.workspace_id = ?",
+                    (workspace_id,),
+                )
+            ]
+            devices.extend(
+                {**json.loads(row["data_json"]), "agentId": None}
+                for row in connection.execute(
+                    "SELECT data_json FROM manual_devices WHERE workspace_id = ? ORDER BY created_at DESC",
+                    (workspace_id,),
+                )
+            )
+            task = connection.execute(
+                "SELECT t.network, t.status, t.created_at AS createdAt, t.completed_at AS completedAt "
+                "FROM tasks t JOIN agents a ON a.id = t.agent_id "
+                "WHERE a.workspace_id = ? ORDER BY t.id DESC LIMIT 1",
+                (workspace_id,),
+            ).fetchone()
+        self.send_json(
+            {
+                "shared": True,
+                "agents": agents,
+                "devices": devices,
+                "events": [],
+                "tasks": [dict(task)] if task else [],
+                "pairCode": None,
+            }
+        )
 
     def serve_static(self, request_path: str) -> None:
         pages = {"/", "/global", "/global/", "/inventory", "/inventory/", "/agents", "/agents/", "/activity", "/activity/"}
-        relative = "index.html" if request_path in pages else request_path.lstrip("/")
+        is_share_page = request_path.startswith("/share/") and len(request_path.removeprefix("/share/")) >= 32
+        relative = "index.html" if request_path in pages or is_share_page else request_path.lstrip("/")
         candidate = (STATIC_ROOT / relative).resolve()
         try:
             candidate.relative_to(STATIC_ROOT.resolve())

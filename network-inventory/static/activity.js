@@ -1,3 +1,5 @@
+let lastFocused = null;
+
 const elements = {
   statusPulse: document.querySelector("#statusPulse"),
   statusTitle: document.querySelector("#statusTitle"),
@@ -42,6 +44,7 @@ function createServiceBadge(service) {
 }
 
 function openDrawer(device) {
+  lastFocused = document.activeElement;
   elements.drawerTitle.textContent = device.name;
   elements.drawerSubtitle.textContent = `${device.group} / ${device.typeLabel}`;
   elements.drawerFacts.replaceChildren();
@@ -65,13 +68,16 @@ function openDrawer(device) {
   elements.drawer.classList.add("open");
   elements.drawer.setAttribute("aria-hidden", "false");
   document.body.classList.add("drawer-open");
+  elements.drawerClose.focus();
 }
 
 function closeDrawer() {
+  if (!elements.drawer.classList.contains("open")) return;
   elements.drawer.classList.remove("open");
   elements.drawer.setAttribute("aria-hidden", "true");
   elements.drawerBackdrop.hidden = true;
   document.body.classList.remove("drawer-open");
+  lastFocused?.focus();
 }
 
 function render(data) {
@@ -83,7 +89,7 @@ function render(data) {
   elements.eventCount.textContent = activity.length;
   elements.activityCount.textContent = `${activity.length} event${activity.length === 1 ? "" : "s"}`;
   elements.lastScan.textContent = data.lastScanAt ? `Last scan ${new Date(data.lastScanAt).toLocaleString()}` : "No scans yet";
-  elements.statusPulse.className = `pulse ${data.error ? "error" : (data.scanning ? "active" : "idle")}`;
+  elements.statusPulse.className = `pulse ${data.error ? "error" : (data.scanning ? "active" : (data.lastScanAt ? "complete" : "idle"))}`;
   if (data.error) {
     elements.statusTitle.textContent = "Scan failed";
     elements.statusDetail.textContent = data.error;
@@ -137,6 +143,14 @@ async function refresh() {
 
 elements.drawerClose.addEventListener("click", closeDrawer);
 elements.drawerBackdrop.addEventListener("click", closeDrawer);
-document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeDrawer(); });
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeDrawer();
+  if (event.key === "Tab" && elements.drawer.classList.contains("open")) {
+    const focusable = [...elements.drawer.querySelectorAll('button, [href], input, select, [tabindex]:not([tabindex="-1"])')];
+    const first = focusable[0]; const last = focusable.at(-1);
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  }
+});
 refresh();
 window.setInterval(refresh, 2000);

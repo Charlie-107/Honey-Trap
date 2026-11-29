@@ -8,10 +8,45 @@ open services and available product or version details.
 The assessment planner builds an authorized, device-specific checklist for IT,
 network, and IoT assets. Plans can be exported as JSON for evidence tracking.
 
-## Run
+The inventory interface adapts to desktop, tablet, and phone widths. It includes
+device and service filters, sortable columns, copyable network addresses, and
+CSV or JSON export of the currently filtered inventory.
+
+## Quick start
+
+Download the project from GitHub, start it, and the dashboard opens in your
+browser by itself:
 
 ```bash
-cd /home/anik/network-inventory
+git clone https://github.com/spideyanik/network-inventory.git
+cd network-inventory
+./run
+```
+
+`./run` prints the NetScope banner, starts the server on the first free port
+from `8080` upwards, waits until the dashboard answers, and then opens it in
+your default browser. Press `Ctrl+C` in the terminal to stop it.
+
+Useful options:
+
+```bash
+./run --port 9090     # pin the port
+./run --no-browser    # just start the server and print the URL
+./run --help
+```
+
+The launcher needs `python3` (3.10 or newer) and `nmap`. On Debian or Ubuntu:
+
+```bash
+sudo apt install python3 nmap
+```
+
+## Run
+
+If you prefer the plain server without the banner or automatic browser window:
+
+```bash
+cd network-inventory
 ./run.sh
 ```
 
@@ -70,6 +105,11 @@ Only scan networks you own or are authorized to administer.
 The public controller lets separate users inventory their own local networks
 without exposing the controller host's LAN. Each user creates an isolated
 capability workspace and pairs an outbound-only desktop agent.
+
+Scan results remain saved in the workspace when the agent disconnects. From the
+Inventory page, add devices manually or create a read-only share link for the
+current inventory. Anyone with that link can view device names, addresses, and
+scan details; revoke the link from the workspace to disable access.
 
 Start the controller:
 

@@ -1,7 +1,28 @@
-const state = { devices: [], filter: "all", query: "", pollTimer: null, liveTimer: null, scanning: false, awaitingScan: false, hasCurrentResult: false };
+const state = {
+  devices: [],
+  filter: "all",
+  typeFilter: "all",
+  serviceFilter: "all",
+  query: "",
+  sortKey: "name",
+  sortDirection: "asc",
+  pollTimer: null,
+  liveTimer: null,
+  scanning: false,
+  lastFocused: null,
+};
 
 const elements = {
   networkSelect: document.querySelector("#networkSelect"),
+  scanDepth: document.querySelector("#scanDepth"),
+  addDeviceButton: document.querySelector("#addDeviceButton"),
+  addDeviceDialog: document.querySelector("#addDeviceDialog"),
+  addDeviceForm: document.querySelector("#addDeviceForm"),
+  manualIp: document.querySelector("#manualIp"),
+  manualName: document.querySelector("#manualName"),
+  manualMac: document.querySelector("#manualMac"),
+  manualType: document.querySelector("#manualType"),
+  manualCancel: document.querySelector("#manualCancel"),
   scanButton: document.querySelector("#scanButton"),
   scanButtonText: document.querySelector("#scanButtonText"),
   liveToggle: document.querySelector("#liveToggle"),
@@ -17,9 +38,15 @@ const elements = {
   iotBadge: document.querySelector("#iotBadge"),
   otherBadge: document.querySelector("#otherBadge"),
   searchInput: document.querySelector("#searchInput"),
+  typeFilter: document.querySelector("#typeFilter"),
+  serviceFilter: document.querySelector("#serviceFilter"),
+  exportCsv: document.querySelector("#exportCsv"),
+  exportJson: document.querySelector("#exportJson"),
   resultCount: document.querySelector("#resultCount"),
   deviceRows: document.querySelector("#deviceRows"),
   emptyState: document.querySelector("#emptyState"),
+  emptyTitle: document.querySelector("#emptyTitle"),
+  emptyDetail: document.querySelector("#emptyDetail"),
   drawerBackdrop: document.querySelector("#drawerBackdrop"),
   deviceDrawer: document.querySelector("#deviceDrawer"),
   drawerClose: document.querySelector("#drawerClose"),
@@ -44,6 +71,15 @@ function showToast(message, isError = false) {
   elements.toast.className = `toast show${isError ? " error" : ""}`;
   window.clearTimeout(showToast.timer);
   showToast.timer = window.setTimeout(() => { elements.toast.className = "toast"; }, 3500);
+}
+
+async function copyValue(value, label) {
+  try {
+    await navigator.clipboard.writeText(value);
+    showToast(`${label} copied to clipboard.`);
+  } catch (_error) {
+    showToast(`Could not copy ${label.toLowerCase()}.`, true);
+  }
 }
 
 async function request(url, options) {
@@ -84,14 +120,32 @@ function createServiceBadge(service) {
 }
 
 function openDrawer(device) {
+  state.lastFocused = document.activeElement;
   elements.drawerTitle.textContent = device.name;
   elements.drawerSubtitle.textContent = `${device.group} / ${device.typeLabel}`;
   elements.drawerFacts.replaceChildren();
-  [["Device group", device.group], ["Device type", device.typeLabel], ["Hostname", device.hostname || "Not resolved"], ["Manufacturer", device.vendor], ["Response time", device.latencyMs === null ? "Not measured" : `${device.latencyMs} ms`], ["Last confirmed", new Date(device.lastSeen).toLocaleString()]].forEach(([label, value]) => {
+  [["IP address", device.ip], ["MAC address", device.mac || "Not available"], ["Device group", device.group], ["Device type", device.typeLabel], ["Hostname", device.hostname || "Not resolved"], ["Manufacturer", device.vendor], ["Response time", device.latencyMs === null ? "Not measured" : `${device.latencyMs} ms`], ["Last confirmed", new Date(device.lastSeen).toLocaleString()]].forEach(([label, value]) => {
     const fact = document.createElement("div");
     fact.append(text("span", "", label), text("strong", label.includes("address") ? "mono" : "", value));
     elements.drawerFacts.append(fact);
   });
+  if (device.manual) {
+    const removeRow = document.createElement("div");
+    const removeButton = text("button", "export-button", "Remove manual device");
+    removeButton.type = "button";
+    removeButton.addEventListener("click", async () => {
+      try {
+        await request(`/api/devices/${encodeURIComponent(device.id)}`, { method: "DELETE" });
+        closeDrawer();
+        showToast(`${device.name} removed from the inventory.`);
+        await refreshStatus();
+      } catch (error) {
+        showToast(error.message, true);
+      }
+    });
+    removeRow.append(removeButton);
+    elements.drawerFacts.append(removeRow);
+  }
   const services = device.services || [];
   const serviceNames = services.map((service) => service.name.toLowerCase());
   const roles = [];
@@ -131,13 +185,39 @@ function openDrawer(device) {
   elements.deviceDrawer.classList.add("open");
   elements.deviceDrawer.setAttribute("aria-hidden", "false");
   document.body.classList.add("drawer-open");
+  elements.drawerClose.focus();
 }
 
 function closeDrawer() {
+  if (!elements.deviceDrawer.classList.contains("open")) return;
   elements.deviceDrawer.classList.remove("open");
   elements.deviceDrawer.setAttribute("aria-hidden", "true");
   elements.drawerBackdrop.hidden = true;
   document.body.classList.remove("drawer-open");
+  state.lastFocused?.focus();
+}
+
+function createAddressCell(label, value) {
+  const cell = document.createElement("td");
+  cell.className = `mono copy-cell${value ? "" : " muted-value"}`;
+  cell.dataset.label = label;
+  cell.append(text("span", "", value || "Not available"));
+  if (value) {
+    const copyButton = text("button", "copy-button", "Copy");
+    copyButton.type = "button";
+    copyButton.setAttribute("aria-label", `Copy ${label.toLowerCase()} ${value}`);
+    copyButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      copyValue(value, label);
+    });
+    cell.append(copyButton);
+  }
+  return cell;
+}
+
+function labelCell(cell, label) {
+  cell.dataset.label = label;
+  return cell;
 }
 
 function createDeviceRow(device) {
@@ -146,36 +226,94 @@ function createDeviceRow(device) {
   row.tabIndex = 0;
   row.setAttribute("aria-label", `Open details for ${device.name}`);
   row.addEventListener("click", () => openDrawer(device));
-  row.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") openDrawer(device); });
+  row.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openDrawer(device);
+    }
+  });
   const identityCell = document.createElement("td");
+  identityCell.dataset.label = "Device";
   const identity = document.createElement("div");
   identity.className = "device-cell";
   identity.append(text("span", `device-avatar${device.group === "IoT" ? " iot" : ""}`, deviceGlyph(device.type)));
   const identityCopy = document.createElement("div");
   identityCopy.append(text("span", "device-name", device.name));
-  identityCopy.append(text("span", "device-meta", device.hostname ? "Resolved hostname" : "Generated identity"));
+  identityCopy.append(text("span", "device-meta", device.manual ? "Added manually" : (device.hostname ? "Resolved hostname" : "Generated identity")));
   identity.append(identityCopy);
   identityCell.append(identity);
   const groupCell = document.createElement("td");
+  groupCell.dataset.label = "Group / Type";
   groupCell.append(text("span", `group-pill${device.group === "IoT" ? " iot" : ""}`, device.group));
   groupCell.append(text("span", "type-label", device.typeLabel));
   const servicesCell = document.createElement("td");
+  servicesCell.dataset.label = "Services";
   const serviceButton = text("button", `service-button${device.services?.length ? " found" : ""}`, device.services?.length ? `${device.services.length} open` : "None found");
   serviceButton.type = "button";
-  serviceButton.addEventListener("click", () => openDrawer(device));
+  serviceButton.addEventListener("click", (event) => { event.stopPropagation(); openDrawer(device); });
   servicesCell.append(serviceButton);
   const statusCell = document.createElement("td");
-  statusCell.append(text("span", "online", device.latencyMs === null ? "Online" : `Online / ${device.latencyMs} ms`));
+  statusCell.dataset.label = "Status";
+  statusCell.append(text("span", "online", device.manual ? "Manual entry" : (device.latencyMs === null ? "Online" : `Online / ${device.latencyMs} ms`)));
   row.append(
     identityCell,
     groupCell,
-    text("td", "mono", device.ip),
-    text("td", `mono${device.mac ? "" : " muted-value"}`, device.mac || "Not available"),
-    text("td", device.vendor === "Unknown vendor" ? "muted-value" : "", device.vendor),
+    createAddressCell("IP address", device.ip),
+    createAddressCell("MAC address", device.mac),
+    labelCell(text("td", device.vendor === "Unknown vendor" ? "muted-value" : "", device.vendor), "Manufacturer"),
     servicesCell,
     statusCell,
   );
   return row;
+}
+
+function compareDevices(left, right) {
+  const values = {
+    name: [left.name, right.name],
+    group: [`${left.group} ${left.typeLabel}`, `${right.group} ${right.typeLabel}`],
+    ip: [left.ip, right.ip],
+    vendor: [left.vendor, right.vendor],
+    services: [left.services?.length || 0, right.services?.length || 0],
+    latency: [left.latencyMs ?? Number.MAX_SAFE_INTEGER, right.latencyMs ?? Number.MAX_SAFE_INTEGER],
+  }[state.sortKey] || [left.name, right.name];
+  const result = typeof values[0] === "number"
+    ? values[0] - values[1]
+    : String(values[0]).localeCompare(String(values[1]), undefined, { numeric: true, sensitivity: "base" });
+  return state.sortDirection === "asc" ? result : -result;
+}
+
+function visibleDevices() {
+  const query = state.query.toLowerCase();
+  return state.devices.filter((device) => {
+    const services = device.services || [];
+    const serviceText = services.map((service) => `${service.name} ${service.port} ${service.detail || ""}`).join(" ");
+    const haystack = [device.name, device.ip, device.mac, device.vendor, device.typeLabel, serviceText].filter(Boolean).join(" ").toLowerCase();
+    const groupMatches = state.filter === "all" || device.group === state.filter;
+    const typeMatches = state.typeFilter === "all" || device.type === state.typeFilter;
+    const servicesMatch = state.serviceFilter === "all"
+      || (state.serviceFilter === "open" && services.length > 0)
+      || (state.serviceFilter === "none" && services.length === 0);
+    return groupMatches && typeMatches && servicesMatch && haystack.includes(query);
+  }).sort(compareDevices);
+}
+
+function syncTypeFilter() {
+  const selected = state.typeFilter;
+  const types = [...new Map(state.devices.map((device) => [device.type, device.typeLabel])).entries()]
+    .sort((left, right) => left[1].localeCompare(right[1]));
+  elements.typeFilter.replaceChildren(new Option("All device types", "all"));
+  types.forEach(([value, label]) => elements.typeFilter.add(new Option(label, value)));
+  state.typeFilter = types.some(([value]) => value === selected) ? selected : "all";
+  elements.typeFilter.value = state.typeFilter;
+}
+
+function updateSortHeaders() {
+  document.querySelectorAll(".sort-button").forEach((button) => {
+    const active = button.dataset.sort === state.sortKey;
+    const indicator = button.querySelector("span");
+    indicator.textContent = active ? (state.sortDirection === "asc" ? "\u2191" : "\u2193") : "";
+    button.closest("th").setAttribute("aria-sort", active ? (state.sortDirection === "asc" ? "ascending" : "descending") : "none");
+  });
 }
 
 function render() {
@@ -188,15 +326,42 @@ function render() {
   elements.allBadge.textContent = state.devices.length;
   elements.iotBadge.textContent = iot;
   elements.otherBadge.textContent = state.devices.length - iot;
-  const query = state.query.toLowerCase();
-  const visible = state.devices.filter((device) => {
-    const serviceText = (device.services || []).map((service) => `${service.name} ${service.port} ${service.detail || ""}`).join(" ");
-    const haystack = [device.name, device.ip, device.mac, device.vendor, device.typeLabel, serviceText].filter(Boolean).join(" ").toLowerCase();
-    return (state.filter === "all" || device.group === state.filter) && haystack.includes(query);
-  });
+  const visible = visibleDevices();
   elements.deviceRows.replaceChildren(...visible.map(createDeviceRow));
   elements.emptyState.hidden = visible.length > 0;
+  elements.emptyTitle.textContent = state.devices.length ? "No matching devices" : "No devices mapped";
+  elements.emptyDetail.textContent = state.devices.length
+    ? "Adjust the search or filters to see more of the current inventory."
+    : "Run a current scan or enable live monitoring. No demo devices are shown.";
   elements.resultCount.textContent = `${visible.length} device${visible.length === 1 ? "" : "s"}`;
+  elements.exportCsv.disabled = visible.length === 0;
+  elements.exportJson.disabled = visible.length === 0;
+  updateSortHeaders();
+}
+
+function download(content, type, extension) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([content], { type }));
+  link.download = `netscope-inventory-${new Date().toISOString().slice(0, 10)}.${extension}`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+function exportCsv() {
+  const quote = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+  const rows = visibleDevices().map((device) => [
+    device.name, device.hostname, device.group, device.typeLabel, device.ip, device.mac,
+    device.vendor, device.latencyMs, (device.services || []).map((service) => `${service.port}/${service.protocol} ${service.name}`).join("; "),
+  ]);
+  const headings = ["Name", "Hostname", "Group", "Type", "IP address", "MAC address", "Manufacturer", "Latency (ms)", "Services"];
+  download([headings, ...rows].map((row) => row.map(quote).join(",")).join("\n"), "text/csv;charset=utf-8", "csv");
+  showToast(`${rows.length} device${rows.length === 1 ? "" : "s"} exported as CSV.`);
+}
+
+function exportJson() {
+  const devices = visibleDevices();
+  download(JSON.stringify({ exportedAt: new Date().toISOString(), count: devices.length, devices }, null, 2), "application/json", "json");
+  showToast(`${devices.length} device${devices.length === 1 ? "" : "s"} exported as JSON.`);
 }
 
 async function loadNetworks() {
@@ -226,32 +391,30 @@ async function loadNetworks() {
 async function refreshStatus() {
   try {
     const data = await request("/api/status");
-    if (!data.scanning && state.awaitingScan && data.lastScanAt) {
-      state.awaitingScan = false;
-      state.hasCurrentResult = true;
-    }
-    state.devices = state.hasCurrentResult ? (data.devices || []) : [];
+    state.devices = data.devices || [];
+    syncTypeFilter();
     setScanning(data.scanning, data.phase);
-    elements.lastScan.textContent = state.hasCurrentResult ? formatDate(data.lastScanAt) : "No current scan";
+    const live = data.live || { enabled: false };
+    elements.liveToggle.checked = Boolean(live.enabled);
+    elements.lastScan.textContent = formatDate(data.lastScanAt);
     if (data.error) {
       elements.statusPulse.className = "pulse error";
       elements.statusTitle.textContent = "Scan failed";
       elements.statusDetail.textContent = data.error;
-    } else if (!data.scanning && state.hasCurrentResult && data.lastScanAt) {
-      elements.statusPulse.className = "pulse";
-      elements.statusPulse.style.background = "#32a879";
-      elements.statusTitle.textContent = "Inventory current";
-      elements.statusDetail.textContent = `${state.devices.length} online devices found on ${data.network} in ${data.durationSeconds} seconds.`;
+    } else if (!data.scanning && data.lastScanAt) {
+      elements.statusPulse.className = "pulse complete";
+      elements.statusTitle.textContent = live.enabled ? "Live monitoring active" : "Inventory current";
+      elements.statusDetail.textContent = live.enabled
+        ? `${state.devices.length} devices on ${live.network || data.network}; rescanning every ${live.intervalSeconds}s.`
+        : `${state.devices.length} online devices found on ${data.network} in ${data.durationSeconds} seconds.`;
     } else if (!data.scanning) {
-      elements.statusTitle.textContent = "Ready for a real scan";
-      elements.statusDetail.textContent = "No retained or demonstration devices are displayed in this browser session.";
+      elements.statusTitle.textContent = live.enabled ? "Live monitoring active" : "Ready to discover";
+      elements.statusDetail.textContent = live.enabled
+        ? `Rescanning ${live.network} every ${live.intervalSeconds}s.`
+        : "Choose a local network and run your first scan.";
     }
     render();
-    if (!data.scanning && state.pollTimer) {
-      window.clearInterval(state.pollTimer);
-      state.pollTimer = null;
-      scheduleLiveScan();
-    }
+    if (!state.pollTimer) state.pollTimer = window.setInterval(refreshStatus, 3000);
   } catch (error) {
     showToast(error.message, true);
   }
@@ -261,35 +424,97 @@ async function runScan() {
   if (state.scanning || !elements.networkSelect.value) return;
   window.clearTimeout(state.liveTimer);
   try {
-    state.awaitingScan = true;
     setScanning(true);
-    await request("/api/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ network: elements.networkSelect.value }) });
-    state.pollTimer = window.setInterval(refreshStatus, 1200);
+    await request("/api/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ network: elements.networkSelect.value, depth: elements.scanDepth.value }) });
     await refreshStatus();
   } catch (error) {
-    state.awaitingScan = false;
     setScanning(false);
     showToast(error.message, true);
-    scheduleLiveScan();
   }
 }
 
-function scheduleLiveScan() {
-  window.clearTimeout(state.liveTimer);
-  if (!elements.liveToggle.checked || state.scanning) return;
-  state.liveTimer = window.setTimeout(runScan, 60_000);
+async function setLiveMonitoring(enabled) {
+  try {
+    await request("/api/live", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enabled,
+        network: elements.networkSelect.value,
+        depth: elements.scanDepth.value,
+        intervalSeconds: 60,
+      }),
+    });
+    showToast(enabled ? "Live monitoring on: the server rescans every 60 seconds." : "Live monitoring off.");
+    await refreshStatus();
+  } catch (error) {
+    elements.liveToggle.checked = !enabled;
+    showToast(error.message, true);
+  }
+}
+
+function openAddDevice() {
+  elements.addDeviceForm.reset();
+  elements.addDeviceDialog.showModal();
+  elements.manualIp.focus();
+}
+
+async function submitManualDevice(event) {
+  event.preventDefault();
+  const payload = {
+    ip: elements.manualIp.value.trim(),
+    name: elements.manualName.value.trim(),
+    mac: elements.manualMac.value.trim(),
+    type: elements.manualType.value,
+  };
+  try {
+    await request("/api/devices", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    elements.addDeviceDialog.close();
+    showToast(`${payload.name || payload.ip} added to the inventory.`);
+    await refreshStatus();
+  } catch (error) {
+    showToast(error.message, true);
+  }
 }
 
 elements.scanButton.addEventListener("click", runScan);
+elements.addDeviceButton.addEventListener("click", openAddDevice);
+elements.manualCancel.addEventListener("click", () => elements.addDeviceDialog.close());
+elements.addDeviceForm.addEventListener("submit", submitManualDevice);
 elements.liveToggle.addEventListener("change", () => {
-  localStorage.setItem("netscope-live-monitor", String(elements.liveToggle.checked));
-  window.clearTimeout(state.liveTimer);
-  if (elements.liveToggle.checked) runScan();
+  const enabled = elements.liveToggle.checked;
+  localStorage.setItem("netscope-live-monitor", String(enabled));
+  if (enabled && !elements.networkSelect.value) {
+    elements.liveToggle.checked = false;
+    showToast("Choose a scannable network first.", true);
+    return;
+  }
+  setLiveMonitoring(enabled);
 });
 elements.drawerClose.addEventListener("click", closeDrawer);
 elements.drawerBackdrop.addEventListener("click", closeDrawer);
-document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeDrawer(); });
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeDrawer();
+  if (event.key === "Tab" && elements.deviceDrawer.classList.contains("open")) {
+    const focusable = [...elements.deviceDrawer.querySelectorAll('button, [href], input, select, [tabindex]:not([tabindex="-1"])')];
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  }
+});
 elements.searchInput.addEventListener("input", (event) => { state.query = event.target.value.trim(); render(); });
+elements.typeFilter.addEventListener("change", (event) => { state.typeFilter = event.target.value; render(); });
+elements.serviceFilter.addEventListener("change", (event) => { state.serviceFilter = event.target.value; render(); });
+elements.exportCsv.addEventListener("click", exportCsv);
+elements.exportJson.addEventListener("click", exportJson);
+document.querySelectorAll(".sort-button").forEach((button) => {
+  button.addEventListener("click", () => {
+    if (state.sortKey === button.dataset.sort) state.sortDirection = state.sortDirection === "asc" ? "desc" : "asc";
+    else { state.sortKey = button.dataset.sort; state.sortDirection = "asc"; }
+    render();
+  });
+});
 document.querySelectorAll(".filter").forEach((button) => {
   button.addEventListener("click", () => {
     document.querySelectorAll(".filter").forEach((item) => item.classList.remove("active"));
@@ -300,10 +525,15 @@ document.querySelectorAll(".filter").forEach((button) => {
 });
 
 async function initialize() {
-  elements.liveToggle.checked = localStorage.getItem("netscope-live-monitor") === "true";
   await loadNetworks();
   await refreshStatus();
-  if (elements.liveToggle.checked) runScan();
+  const savedDepth = localStorage.getItem("netscope-scan-depth");
+  if (["standard", "full", "iot"].includes(savedDepth)) elements.scanDepth.value = savedDepth;
 }
+
+elements.scanDepth.addEventListener("change", () => {
+  localStorage.setItem("netscope-scan-depth", elements.scanDepth.value);
+  if (elements.liveToggle.checked) setLiveMonitoring(true);
+});
 
 initialize();

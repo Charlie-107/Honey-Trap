@@ -56,9 +56,19 @@
           <section id="inventoryPane" class="workspace-pane">
             <header class="dash-topbar">
               <div><p class="eyebrow">GLOBAL OPERATIONS / INVENTORY</p><h1>Device map</h1></div>
-              <button class="page-action" type="button" data-open-view="agents">Connect an agent</button>
+              <div class="dash-actions">
+                <button id="createShareLink" class="page-action secondary-action" type="button">Share inventory</button>
+                <button class="page-action" type="button" data-open-view="agents">Connect an agent</button>
+              </div>
             </header>
-            <div class="dash-status"><span class="status-pulse"></span><strong id="workspaceStatusText">Workspace ready</strong><span>Only paired agents can scan their directly connected private networks.</span><time id="refreshTime">Updating...</time></div>
+            <section id="shareLinkPanel" class="share-link-panel" hidden>
+              <div><strong>Read-only share link</strong><small id="shareLinkHelp">Anyone with this link can view the device inventory. You can revoke it at any time.</small></div>
+              <input id="shareLink" type="url" readonly aria-label="Read-only share URL" placeholder="Create a new link to copy the active share">
+              <button id="copyShareLink" type="button">Copy link</button>
+              <button id="revokeShareLink" class="revoke-share" type="button">Revoke</button>
+            </section>
+            <div id="sharedNotice" class="shared-notice" hidden>Read-only shared inventory. Scan results remain available after the scanning agent disconnects.</div>
+            <div class="dash-status"><span class="status-pulse"></span><strong id="workspaceStatusText">Workspace ready</strong><span id="workspaceStatusDetail">Only paired agents can scan their directly connected private networks.</span><time id="refreshTime">Updating...</time></div>
             <section class="summary-grid dash-summary">
               <article><span>DISCOVERED</span><strong id="deviceCount">0</strong><small>Latest online devices</small></article>
               <article><span>AGENTS</span><strong id="agentCount">0</strong><small>Paired desktops</small></article>
@@ -66,7 +76,15 @@
               <article><span>STATUS</span><strong id="statusCount">Idle</strong><small>Workspace scan state</small></article>
             </section>
             <section class="panel inventory-panel dash-panel">
-              <div class="panel-head"><div><p class="eyebrow">CONSOLIDATED VIEW</p><h2>Connected devices</h2></div><input id="deviceSearch" type="search" placeholder="Search name, IP, MAC, service"></div>
+              <div class="panel-head"><div><p class="eyebrow">CONSOLIDATED VIEW</p><h2>Connected devices</h2></div><div class="inventory-tools"><button id="toggleManualEntry" class="manual-entry-toggle" type="button">Add device manually</button><input id="deviceSearch" type="search" placeholder="Search name, IP, MAC, service"></div></div>
+              <form id="manualDeviceForm" class="manual-device-form" hidden>
+                <label>Device name<input name="name" maxlength="100" required placeholder="e.g. Office printer"></label>
+                <label>IP address<input name="ip" required placeholder="192.168.1.25"></label>
+                <label>MAC address <span>(optional)</span><input name="mac" placeholder="00:11:22:33:44:55"></label>
+                <label>Manufacturer <span>(optional)</span><input name="vendor" maxlength="100" placeholder="Manufacturer"></label>
+                <label>Device type<input name="typeLabel" maxlength="80" placeholder="e.g. Printer, Laptop"></label>
+                <div class="manual-form-actions"><button class="page-action" type="submit">Save device</button><button id="cancelManualEntry" class="manual-cancel" type="button">Cancel</button></div>
+              </form>
               <div class="table-wrap">
                 <table><thead><tr><th>Device</th><th>Agent</th><th>Type</th><th>IP address</th><th>MAC address</th><th>Services</th></tr></thead><tbody id="deviceRows"></tbody></table>
                 <div id="deviceEmpty" class="empty">Connect an agent and run a scan to populate the inventory.</div>
@@ -88,13 +106,13 @@
             <header class="dash-topbar"><div><p class="eyebrow">GLOBAL OPERATIONS / ACTIVITY</p><h1>Scan activity</h1></div></header>
             <section class="panel activity-panel dash-panel"><div class="panel-head"><div><p class="eyebrow">AUDIT TRAIL</p><h2>Workspace events</h2></div></div><div id="eventList" class="event-list"><div class="empty">No activity yet.</div></div></section>
           </section>
-          <footer class="dash-footer"><span>NetScope Global</span><span>Authorized private networks only.</span></footer>
+          <footer class="dash-footer"><span>NetScope Global v1.3</span><span>Authorized private networks only.</span></footer>
         </div>
       </div>
     </section>
   </main>
   <div id="globalDrawerBackdrop" class="profile-backdrop" hidden></div>
-  <aside id="globalDeviceDrawer" class="profile-drawer" aria-hidden="true" aria-labelledby="globalDrawerTitle">
+  <aside id="globalDeviceDrawer" class="profile-drawer" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="globalDrawerTitle" tabindex="-1">
     <button id="globalDrawerClose" class="profile-close" type="button" aria-label="Close device profile">&times;</button>
     <p class="eyebrow">DEVICE PROFILE / SCAN EVIDENCE</p>
     <h2 id="globalDrawerTitle">Device</h2>

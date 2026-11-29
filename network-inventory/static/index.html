@@ -47,6 +47,11 @@
           <label for="networkSelect">Scan scope</label>
           <div class="scan-row">
             <select id="networkSelect" aria-label="Network to scan"><option>Detecting networks...</option></select>
+            <select id="scanDepth" aria-label="Scan depth" title="Full scans check all 65535 TCP ports and take much longer">
+              <option value="standard">Standard (top 50 ports)</option>
+              <option value="iot">IoT scan (smart-device ports)</option>
+              <option value="full">Full (all 65535 ports)</option>
+            </select>
             <label class="live-toggle" title="Repeat the real network scan every 60 seconds">
               <input id="liveToggle" type="checkbox">
               <span class="live-switch" aria-hidden="true"></span>
@@ -110,40 +115,57 @@
             <button class="filter" type="button" data-filter="IoT">IoT <span id="iotBadge">0</span></button>
             <button class="filter" type="button" data-filter="Other">Other <span id="otherBadge">0</span></button>
           </div>
-          <span id="resultCount" class="result-count">0 devices</span>
+          <div class="toolbar-actions">
+            <label class="compact-select">
+              <span class="sr-only">Filter by device type</span>
+              <select id="typeFilter" aria-label="Filter by device type"><option value="all">All device types</option></select>
+            </label>
+            <label class="compact-select">
+              <span class="sr-only">Filter by service exposure</span>
+              <select id="serviceFilter" aria-label="Filter by service exposure">
+                <option value="all">All service exposure</option>
+                <option value="open">With open services</option>
+                <option value="none">No open services</option>
+              </select>
+            </label>
+            <button id="addDeviceButton" class="export-button" type="button">Add device</button>
+            <button id="exportCsv" class="export-button" type="button" disabled>Export CSV</button>
+            <button id="exportJson" class="export-button" type="button" disabled>Export JSON</button>
+            <span id="resultCount" class="result-count">0 devices</span>
+          </div>
         </div>
 
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Device</th>
-                <th>Group / Type</th>
-                <th>IP address</th>
+                <th aria-sort="none"><button class="sort-button" type="button" data-sort="name">Device <span aria-hidden="true"></span></button></th>
+                <th aria-sort="none"><button class="sort-button" type="button" data-sort="group">Group / Type <span aria-hidden="true"></span></button></th>
+                <th aria-sort="none"><button class="sort-button" type="button" data-sort="ip">IP address <span aria-hidden="true"></span></button></th>
                 <th>MAC address</th>
-                <th>Manufacturer</th>
-                <th>Services</th>
-                <th>Status</th>
+                <th aria-sort="none"><button class="sort-button" type="button" data-sort="vendor">Manufacturer <span aria-hidden="true"></span></button></th>
+                <th aria-sort="none"><button class="sort-button" type="button" data-sort="services">Services <span aria-hidden="true"></span></button></th>
+                <th aria-sort="none"><button class="sort-button" type="button" data-sort="latency">Status <span aria-hidden="true"></span></button></th>
               </tr>
             </thead>
             <tbody id="deviceRows"></tbody>
           </table>
           <div id="emptyState" class="empty-state">
             <div class="empty-radar" aria-hidden="true"><span></span></div>
-            <h3>No devices mapped</h3>
-            <p>Run a current scan or enable live monitoring. No demo devices are shown.</p>
+            <h3 id="emptyTitle">No devices mapped</h3>
+            <p id="emptyDetail">Run a current scan or enable live monitoring. No demo devices are shown.</p>
           </div>
         </div>
       </section>
 
       <footer>
-        <span>NetScope Inventory v1.2</span>
+        <span>NetScope Inventory v1.3</span>
         <span>Use only on networks you own or administer.</span>
       </footer>
     </main>
   </div>
   <div id="drawerBackdrop" class="drawer-backdrop" hidden></div>
-  <aside id="deviceDrawer" class="device-drawer" aria-hidden="true" aria-labelledby="drawerTitle">
+  <aside id="deviceDrawer" class="device-drawer" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="drawerTitle" tabindex="-1">
     <button id="drawerClose" class="drawer-close" type="button" aria-label="Close device details">&times;</button>
     <p class="section-label">DEVICE PROFILE</p>
     <h2 id="drawerTitle">Device</h2>
@@ -161,6 +183,41 @@
     <div id="drawerServices" class="drawer-services"></div>
     <p class="drawer-note">Service names and versions are best-effort fingerprints from network responses.</p>
   </aside>
+  <dialog id="addDeviceDialog" class="manual-dialog">
+    <form id="addDeviceForm" method="dialog">
+      <p class="section-label">MANUAL ENTRY</p>
+      <h2>Add a device</h2>
+      <p class="manual-hint">Use this for devices the scan cannot see, for example a device on another subnet or powered off.</p>
+      <label class="manual-field">
+        <span>IP address</span>
+        <input id="manualIp" name="ip" type="text" inputmode="decimal" placeholder="192.168.1.42" required>
+      </label>
+      <label class="manual-field">
+        <span>Name</span>
+        <input id="manualName" name="name" type="text" maxlength="80" placeholder="Office printer">
+      </label>
+      <label class="manual-field">
+        <span>MAC address</span>
+        <input id="manualMac" name="mac" type="text" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF">
+      </label>
+      <label class="manual-field">
+        <span>Device type</span>
+        <select id="manualType" name="type">
+          <option value="">Detect from name</option>
+          <option value="iot">IoT</option>
+          <option value="network">Network</option>
+          <option value="computer">Computer</option>
+          <option value="mobile">Mobile</option>
+          <option value="printer">Printer</option>
+          <option value="unknown">Unknown</option>
+        </select>
+      </label>
+      <div class="manual-actions">
+        <button id="manualCancel" class="export-button" type="button">Cancel</button>
+        <button id="manualSave" class="scan-button" type="submit">Add to inventory</button>
+      </div>
+    </form>
+  </dialog>
   <div id="toast" class="toast" role="alert" aria-live="assertive"></div>
 </body>
 </html>

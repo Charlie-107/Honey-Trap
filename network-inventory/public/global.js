@@ -3,7 +3,9 @@ if (fragmentToken) {
   localStorage.setItem("netscope-workspace-token", fragmentToken);
   history.replaceState(null, "", location.pathname);
 }
-const state = { token: fragmentToken || localStorage.getItem("netscope-workspace-token"), data: null, query: "", timer: null };
+const sharedMatch = location.pathname.match(/^\/share\/([A-Za-z0-9_-]+)\/?$/);
+const sharedToken = sharedMatch?.[1] || null;
+const state = { token: sharedToken ? null : (fragmentToken || localStorage.getItem("netscope-workspace-token")), sharedToken, data: null, query: "", timer: null, lastFocused: null };
 document.documentElement.dataset.globalTheme = localStorage.getItem("netscope-global-theme") || "light";
 const $ = (selector) => document.querySelector(selector);
 const elements = {
@@ -13,6 +15,10 @@ const elements = {
   agentList: $("#agentList"), deviceRows: $("#deviceRows"), deviceEmpty: $("#deviceEmpty"), eventList: $("#eventList"),
   search: $("#deviceSearch"), refreshTime: $("#refreshTime"), toast: $("#toast"),
   statusText: $("#workspaceStatusText"), themeToggle: $("#globalThemeToggle"),
+  statusDetail: $("#workspaceStatusDetail"), createShare: $("#createShareLink"), sharePanel: $("#shareLinkPanel"),
+  shareLink: $("#shareLink"), shareHelp: $("#shareLinkHelp"), copyShare: $("#copyShareLink"), revokeShare: $("#revokeShareLink"),
+  sharedNotice: $("#sharedNotice"), manualToggle: $("#toggleManualEntry"), manualForm: $("#manualDeviceForm"),
+  manualCancel: $("#cancelManualEntry"),
   drawerBackdrop: $("#globalDrawerBackdrop"), drawer: $("#globalDeviceDrawer"), drawerClose: $("#globalDrawerClose"),
   drawerTitle: $("#globalDrawerTitle"), drawerSubtitle: $("#globalDrawerSubtitle"), drawerFacts: $("#globalDrawerFacts"),
   drawerInsights: $("#globalDrawerInsights"), drawerServices: $("#globalDrawerServices"),
@@ -71,8 +77,10 @@ function renderAgents(data) {
   elements.agentList.replaceChildren(...data.agents.map((agent) => {
     const card = document.createElement("article"); card.className = "agent-card";
     const top = document.createElement("div");
-    const title = document.createElement("div"); title.append(text("strong", "", agent.name), text("small", "", `Last seen ${agent.lastSeen ? new Date(agent.lastSeen).toLocaleString() : "never"}`));
-    top.append(title, text("span", "online-pill", "Connected")); card.append(top);
+    const lastSeen = agent.lastSeen ? new Date(agent.lastSeen) : null;
+    const connected = lastSeen && Date.now() - lastSeen.getTime() < 30_000;
+    const title = document.createElement("div"); title.append(text("strong", "", agent.name), text("small", "", `Last seen ${lastSeen ? lastSeen.toLocaleString() : "never"}`));
+    top.append(title, text("span", `online-pill${connected ? "" : " offline"}`, connected ? "Connected" : "Offline")); card.append(top);
     const networks = document.createElement("div"); networks.className = "network-list";
     if (!agent.networks.length) networks.append(text("p", "empty-inline", "Waiting for private network report..."));
     agent.networks.forEach((network) => {
@@ -86,6 +94,7 @@ function renderAgents(data) {
 }
 
 function openDeviceProfile(device, agentName) {
+  state.lastFocused = document.activeElement;
   const services = device.services || [];
   const names = services.map((service) => service.name.toLowerCase());
   const roles = [];
@@ -106,12 +115,15 @@ function openDeviceProfile(device, agentName) {
   elements.drawerBackdrop.hidden = false;
   elements.drawer.classList.add("open");
   elements.drawer.setAttribute("aria-hidden", "false");
+  elements.drawerClose.focus();
 }
 
 function closeDeviceProfile() {
+  if (!elements.drawer.classList.contains("open")) return;
   elements.drawer.classList.remove("open");
   elements.drawer.setAttribute("aria-hidden", "true");
   elements.drawerBackdrop.hidden = true;
+  state.lastFocused?.focus();
 }
 
 async function startScan(agentId, network, button) {
@@ -125,12 +137,16 @@ function renderDevices(data) {
   const devices = data.devices.filter((device) => [device.name, device.ip, device.mac, device.vendor, ...(device.services || []).map((service) => `${service.name} ${service.port}`)].filter(Boolean).join(" ").toLowerCase().includes(query));
   elements.deviceRows.replaceChildren(...devices.map((device) => {
     const row = document.createElement("tr"); row.className = "global-device-row"; row.tabIndex = 0;
-    const identity = document.createElement("td"); identity.append(text("strong", "device-name", device.name || "Unknown device"), text("small", "", device.vendor || "Unknown vendor"));
+    const identity = document.createElement("td"); identity.dataset.label = "Device"; identity.append(text("strong", "device-name", device.name || "Unknown device"), text("small", "", device.vendor || "Unknown vendor"));
     const services = (device.services || []).map((service) => `${service.name}:${service.port}`).join(", ") || "None found";
-    const agentName = agents[device.agentId] || "Unknown";
-    row.append(identity, text("td", "", agentName), text("td", "", device.typeLabel || "Unknown"), text("td", "mono", device.ip), text("td", "mono", device.mac || "Not available"), text("td", "service-copy", services));
+    const agentName = device.source === "manual" ? "Manual entry" : (agents[device.agentId] || "Network scan");
+    const cells = [
+      ["Agent", "", agentName], ["Type", "", device.typeLabel || "Unknown"], ["IP address", "mono", device.ip],
+      ["MAC address", "mono", device.mac || "Not available"], ["Services", "service-copy", services],
+    ].map(([label, className, value]) => { const cell = text("td", className, value); cell.dataset.label = label; return cell; });
+    row.append(identity, ...cells);
     row.addEventListener("click", () => openDeviceProfile(device, agentName));
-    row.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") openDeviceProfile(device, agentName); });
+    row.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openDeviceProfile(device, agentName); } });
     return row;
   }));
   elements.deviceEmpty.hidden = devices.length > 0;
@@ -146,20 +162,76 @@ function renderEvents(data) {
 
 function render(data) {
   state.data = data; const services = data.devices.reduce((sum, device) => sum + (device.services || []).length, 0); const active = data.tasks.some((task) => ["pending", "running"].includes(task.status));
-  elements.agentCount.textContent = data.agents.length; elements.deviceCount.textContent = data.devices.length; elements.serviceCount.textContent = services; elements.statusCount.textContent = active ? "Scanning" : "Idle";
-  elements.statusText.textContent = active ? "Agent scan in progress" : (data.agents.length ? "Workspace synchronized" : "Connect your first agent");
+  const latestTask = data.tasks[0];
+  const completed = latestTask?.status === "complete";
+  elements.agentCount.textContent = data.agents.length; elements.deviceCount.textContent = data.devices.length; elements.serviceCount.textContent = services; elements.statusCount.textContent = active ? "Scanning" : (completed ? "Complete" : "Idle");
+  elements.statusText.textContent = active ? "Agent scan in progress" : (data.shared ? (completed ? "Latest scan saved" : "Shared inventory") : (data.agents.length ? "Workspace synchronized" : "Connect your first agent"));
+  elements.statusDetail.textContent = data.shared
+    ? (latestTask?.completedAt ? `Last scan completed ${new Date(latestTask.completedAt).toLocaleString()}.` : "Manually added devices and saved scan results.")
+    : "Only paired agents can scan their directly connected private networks.";
   if (data.pairCode) setPairCode(data.pairCode);
+  if (!data.shared) {
+    elements.sharePanel.hidden = !data.shareActive;
+    elements.shareLink.value = "";
+    elements.shareHelp.textContent = data.shareActive
+      ? "A share link is active. Create a new link to copy it, or revoke access."
+      : "Anyone with this link can view the device inventory. You can revoke it at any time.";
+  }
   elements.pairPanel.classList.toggle("compact", data.agents.length > 0); elements.refreshTime.textContent = `Updated ${new Date().toLocaleTimeString()}`;
   renderAgents(data); renderDevices(data); renderEvents(data);
 }
 
 async function refresh() {
-  if (!state.token) return;
-  try { render(await request("/api/global/workspace")); }
+  if (!state.token && !state.sharedToken) return;
+  try { render(await request(state.sharedToken ? `/api/global/shared/${encodeURIComponent(state.sharedToken)}` : "/api/global/workspace")); }
   catch (error) { if (error.message === "Unauthorized.") { localStorage.removeItem("netscope-workspace-token"); state.token = null; location.reload(); } else toast(error.message, true); }
 }
 
+async function createShareLink() {
+  try {
+    const data = await request("/api/global/share", { method: "POST", body: "{}" });
+    elements.shareLink.value = `${location.origin}/share/${data.shareToken}`;
+    elements.sharePanel.hidden = false;
+    elements.shareHelp.textContent = "Anyone with this link can view the device inventory. You can revoke it at any time.";
+    toast("Read-only share link created.");
+    await refresh();
+    elements.shareLink.value = `${location.origin}/share/${data.shareToken}`;
+  } catch (error) { toast(error.message, true); }
+}
+
+async function revokeShareLink() {
+  try {
+    await request("/api/global/share/revoke", { method: "POST", body: "{}" });
+    elements.sharePanel.hidden = true;
+    elements.shareLink.value = "";
+    toast("Share link revoked.");
+    await refresh();
+  } catch (error) { toast(error.message, true); }
+}
+
+async function addManualDevice(event) {
+  event.preventDefault();
+  const formData = new FormData(elements.manualForm);
+  const device = Object.fromEntries(formData.entries());
+  try {
+    await request("/api/global/manual-devices", { method: "POST", body: JSON.stringify(device) });
+    elements.manualForm.reset();
+    elements.manualForm.hidden = true;
+    toast("Device saved to inventory.");
+    await refresh();
+  } catch (error) { toast(error.message, true); }
+}
+
 elements.create.addEventListener("click", createWorkspace); elements.newPairCode.addEventListener("click", newPairCode);
+elements.createShare.addEventListener("click", createShareLink); elements.revokeShare.addEventListener("click", revokeShareLink);
+elements.copyShare.addEventListener("click", async () => {
+  if (!elements.shareLink.value) { toast("Create a new share link first.", true); return; }
+  try { await navigator.clipboard.writeText(elements.shareLink.value); toast("Share link copied."); }
+  catch { toast("Could not copy the link. Select and copy it manually.", true); }
+});
+elements.manualToggle.addEventListener("click", () => { elements.manualForm.hidden = !elements.manualForm.hidden; if (!elements.manualForm.hidden) elements.manualForm.elements.name.focus(); });
+elements.manualCancel.addEventListener("click", () => { elements.manualForm.reset(); elements.manualForm.hidden = true; });
+elements.manualForm.addEventListener("submit", addManualDevice);
 elements.copy.addEventListener("click", async () => { await navigator.clipboard.writeText(elements.installCommand.textContent); toast("Install command copied."); });
 elements.search.addEventListener("input", (event) => { state.query = event.target.value.trim(); if (state.data) renderDevices(state.data); });
 elements.forget.addEventListener("click", () => { if (confirm("Forget this workspace token in this browser?")) { localStorage.removeItem("netscope-workspace-token"); location.href = "/global"; } });
@@ -172,10 +244,27 @@ elements.themeToggle.addEventListener("click", () => {
 });
 elements.drawerClose.addEventListener("click", closeDeviceProfile);
 elements.drawerBackdrop.addEventListener("click", closeDeviceProfile);
-document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeDeviceProfile(); });
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeDeviceProfile();
+  if (event.key === "Tab" && elements.drawer.classList.contains("open")) {
+    const focusable = [...elements.drawer.querySelectorAll('button, [href], input, select, [tabindex]:not([tabindex="-1"])')];
+    const first = focusable[0]; const last = focusable.at(-1);
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  }
+});
 window.addEventListener("popstate", () => openWorkspaceView(location.pathname.slice(1), false));
 
-if (state.token) {
+if (state.sharedToken) {
+  document.body.classList.add("workspace-active", "shared-mode");
+  elements.welcome.hidden = true;
+  document.querySelector(".principles").hidden = true;
+  elements.workspace.hidden = false;
+  elements.sharedNotice.hidden = false;
+  openWorkspaceView("inventory", false);
+  refresh();
+  state.timer = setInterval(refresh, 5000);
+} else if (state.token) {
   const requestedView = ["inventory", "agents", "activity"].includes(location.pathname.slice(1)) ? location.pathname.slice(1) : "inventory";
   showWorkspace(location.pathname === "/global" || location.pathname === "/");
   openWorkspaceView(requestedView, false);
